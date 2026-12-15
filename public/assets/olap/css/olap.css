@@ -41,13 +41,13 @@
 .olap-org-stale { background: var(--olap-amber-bg); border: 2px solid var(--olap-amber); }
 .olap-org-unavailable { background: var(--olap-red-bg); border: 2px dashed var(--olap-red); }
 
-.olap-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; align-items: start; }
+.olap-layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; align-items: stretch; }
 @media (max-width: 900px) { .olap-layout { grid-template-columns: minmax(0, 1fr); } }
 .olap-controls { display: grid; gap: 12px; }
 .olap-card { background: var(--olap-white); border: 1px solid var(--olap-c100); border-radius: var(--olap-radius-card); box-shadow: var(--olap-shadow); padding: 12px 16px; }
 .olap-card-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
 .olap-subtitle { font: 600 13px var(--olap-font); color: var(--olap-ink); margin: 8px 0 4px; }
-.olap-results { background: var(--olap-white); border: 1px solid var(--olap-c100); border-radius: var(--olap-radius-card); box-shadow: var(--olap-shadow); padding: 12px 16px; min-width: 0; }
+.olap-results { background: var(--olap-white); border: 1px solid var(--olap-c100); border-radius: var(--olap-radius-card); box-shadow: var(--olap-shadow); padding: 12px 16px; min-width: 0; display: flex; flex-direction: column; display: flex; flex-direction: column; }
 .olap-content[aria-busy="true"] { opacity: 0.6; transition: opacity 120ms; }
 
 .olap-field { display: grid; gap: 4px; margin-bottom: 8px; }
@@ -88,7 +88,7 @@
 .olap-crumbs li + li::before { content: '\203A'; margin-right: 4px; color: var(--olap-muted); }
 .olap-crumb { border: 0; background: transparent; color: var(--olap-c800); font-weight: 600; text-decoration: underline; cursor: pointer; padding: 4px; }
 
-.olap-scroll { overflow: auto; max-height: 70vh; border: 1px solid var(--olap-c100); border-radius: var(--olap-radius-control); }
+.olap-scroll { overflow: auto; max-height: none; flex: 1 1 auto; border: 1px solid var(--olap-c100); border-radius: var(--olap-radius-control); }
 .olap-pivot { border-collapse: separate; border-spacing: 0; width: 100%; font-variant-numeric: tabular-nums; }
 .olap-pivot th, .olap-pivot td { padding: 6px 12px; border-bottom: 1px solid var(--olap-c50); text-align: right; white-space: nowrap; }
 .olap-pivot thead th { position: sticky; top: 0; background: var(--olap-c50); color: var(--olap-c800); font-weight: 600; z-index: 2; border-bottom: 1px solid var(--olap-c200); }

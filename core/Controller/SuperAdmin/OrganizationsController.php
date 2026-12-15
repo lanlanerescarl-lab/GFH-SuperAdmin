@@ -112,6 +112,7 @@ final class OrganizationsController extends SuperAdminPageController
     {
         $staff = $this->authorize($request, 'organizations', 'edit');
         $slug = (string) $request->param('slug', '');
+        $this->services->organizationContractReader()->invalidate($slug);
         $setup = $this->services->superAdminProvisioning()->setupStatus($staff, $slug);
 
         return $this->render($request, $staff, 'organizations', 'organization-setup', [
@@ -149,6 +150,8 @@ final class OrganizationsController extends SuperAdminPageController
                 'activationError' => $exception->getMessage(),
             ], $exception->status());
         }
+
+        $this->services->organizationContractReader()->invalidate($slug);
 
         $this->flash(
             $request,

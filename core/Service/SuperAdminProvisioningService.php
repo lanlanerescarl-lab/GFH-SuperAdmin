@@ -9,6 +9,8 @@ use Gfh\Core\Config\Config;
 use Gfh\Core\Database\ConnectionString;
 use Gfh\Core\Database\ConnectionTargetGuard;
 use Gfh\Core\Database\Database;
+use Gfh\Core\Database\MigrationSet;
+use Gfh\Core\Database\Migrator;
 use Gfh\Core\Extension\ExtensionManifest;
 use Gfh\Core\Http\HttpException;
 use Gfh\Core\Repository\OrganizationReaderRepository;
@@ -94,6 +96,8 @@ final class SuperAdminProvisioningService
         private readonly string $rootPath,
         private readonly ?\Closure $appConnector = null,
         private readonly ?\Closure $readerConnector = null,
+        private readonly ?AccountService $accounts = null,
+        private readonly ?\Closure $adminConnector = null,
     ) {
     }
 
@@ -975,5 +979,453 @@ final class SuperAdminProvisioningService
             'role' => $role,
             'exception' => $exceptionClass,
         ]);
+    }
+
+    /**
+     * Provisions a fresh PostgreSQL/Supabase database using a one-time admin URL:
+     * creates/updates gfh_app, gfh_reader, and gfh_migrator roles, runs org migrations,
+     * OLAP setup (with RLS disabled for gfh_reader + optional pg_cron), grants, starter
+     * Shop/POS/Admin seed data, registers encrypted URLs, and creates the initial org admin.
+     *
+     * @param array<string, mixed> $input
+     * @return array{
+     *     organization: Organization,
+     *     admin_account: ?array{email: string, password: ?string, created_user: bool},
+     *     seeded: bool,
+     *     activated: bool,
+     * }
+     * @throws HttpException 403 when unauthorized, 422 when validation or provisioning fails
+     */
+    public function provision(StaffUser $actor, array $input): array
+    {
+        $this->permissions->assert($actor, null, 'organizations', 'edit');
+
+        $errors = [];
+
+        $name = is_string($input['name'] ?? null) ? trim($input['name']) : '';
+        $nameLen = mb_strlen($name, 'UTF-8');
+        if ($nameLen < 2 || $nameLen > 120) {
+            $errors['name'] = 'Enter an organization name between 2 and 120 characters.';
+        }
+
+        $shortName = is_string($input['short_name'] ?? null) ? trim($input['short_name']) : '';
+        $shortLen = mb_strlen($shortName, 'UTF-8');
+        if ($shortLen < 1 || $shortLen > 30) {
+            $errors['short_name'] = 'Enter a short name between 1 and 30 characters.';
+        }
+
+        $slug = is_string($input['slug'] ?? null) ? trim($input['slug']) : '';
+        if (preg_match('/^[a-z][a-z0-9-]{1,30}[a-z0-9]$/', $slug) !== 1) {
+            $errors['slug'] = 'The slug must be 3 to 32 characters: lower-case letters, digits and hyphens, starting with a letter and not ending with a hyphen.';
+        } elseif (in_array($slug, OrganizationRegistry::RESERVED_SLUGS, true)) {
+            $errors['slug'] = sprintf('"%s" is reserved and cannot be used as an organization slug.', $slug);
+        } elseif ($this->organizations->findBySlug($slug) !== null) {
+            $errors['slug'] = sprintf('An organization with the slug "%s" already exists.', $slug);
+        }
+
+        $allowedFeatureKeys = array_column($this->discoverFeatures(), 'key');
+        $rawFeatures = $input['features'] ?? [];
+        $features = [];
+        if (is_array($rawFeatures)) {
+            foreach ($rawFeatures as $rawKey) {
+                if (!is_string($rawKey)) {
+                    continue;
+                }
+                $key = trim($rawKey);
+                if ($key !== '' && in_array($key, $allowedFeatureKeys, true)) {
+                    $features[] = $key;
+                }
+            }
+        }
+        $features = array_values(array_unique($features));
+        sort($features);
+
+        $brandingResult = $this->validateBranding($input['branding'] ?? []);
+        foreach ($brandingResult['errors'] as $field => $message) {
+            $errors[$field] = $message;
+        }
+        $validatedBranding = $brandingResult['values'];
+
+        $adminUrlRaw = is_string($input['admin_url'] ?? null) ? trim($input['admin_url']) : '';
+        $adminConn = null;
+        if ($adminUrlRaw === '') {
+            $errors['admin_url'] = 'Enter the admin database URL (postgres) for the fresh database.';
+        } else {
+            try {
+                $adminConn = ConnectionString::parse($adminUrlRaw);
+                $guardError = $this->targetGuard->check($adminConn);
+                if ($guardError !== null) {
+                    $errors['admin_url'] = $guardError;
+                } elseif (self::isAllowedAppUser($adminConn->user) || OrganizationReaderFactory::isAllowedReaderUser($adminConn->user)) {
+                    $errors['admin_url'] = 'Use the admin/postgres connection URL, not gfh_app or gfh_reader.';
+                }
+            } catch (\InvalidArgumentException $exception) {
+                $errors['admin_url'] = $exception->getMessage();
+            }
+        }
+
+        $adminEmail = is_string($input['admin_email'] ?? null) ? trim($input['admin_email']) : '';
+        if ($adminEmail === '') {
+            $adminEmail = $actor->email;
+        } elseif (filter_var($adminEmail, FILTER_VALIDATE_EMAIL) === false) {
+            $errors['admin_email'] = 'Enter a valid email address for the initial organization admin.';
+        }
+
+        $adminName = is_string($input['admin_name'] ?? null) ? trim($input['admin_name']) : '';
+        if ($adminName === '') {
+            $adminName = $shortName !== '' ? $shortName . ' Admin' : 'Organization Admin';
+        }
+
+        $seedStarter = !empty($input['seed_starter']);
+        $activateNow = !empty($input['activate_now']);
+
+        if ($errors !== [] || $adminConn === null) {
+            throw HttpException::unprocessable($errors, 'Please correct the highlighted fields.');
+        }
+
+        $appPassword = bin2hex(random_bytes(20));
+        $readerPassword = bin2hex(random_bytes(20));
+        $migratorPassword = bin2hex(random_bytes(20));
+
+        $dotPos = strpos($adminConn->user, '.');
+        $userSuffix = $dotPos !== false ? substr($adminConn->user, $dotPos) : '';
+        $appConn = ConnectionString::fromParts(
+            $adminConn->host,
+            $adminConn->port,
+            $adminConn->database,
+            'gfh_app' . $userSuffix,
+            $appPassword,
+            $adminConn->sslMode,
+        );
+        $readerConn = ConnectionString::fromParts(
+            $adminConn->host,
+            $adminConn->port,
+            $adminConn->database,
+            'gfh_reader' . $userSuffix,
+            $readerPassword,
+            $adminConn->sslMode,
+        );
+
+        try {
+            $orgPdo = $this->adminConnector !== null
+                ? ($this->adminConnector)($adminConn, $slug)
+                : self::openProvisioningConnection($adminConn, $slug);
+
+            $this->ensureOrgRoles($orgPdo, $appPassword, $readerPassword, $migratorPassword);
+
+            $migrationsDir = rtrim($this->rootPath, '/\\') . '/database/org/migrations';
+            (new Migrator())->migrate($orgPdo, new MigrationSet('org', $migrationsDir));
+
+            $this->applyOlapSetup($orgPdo, $slug, $name);
+            $this->applyOrgGrants($orgPdo);
+
+            if ($seedStarter) {
+                $this->seedStarterData($orgPdo, $shortName);
+            }
+
+            $hasOlapRefresh = (bool) $orgPdo->query("SELECT to_regprocedure('olap.refresh_all()') IS NOT NULL")->fetchColumn();
+            if ($hasOlapRefresh) {
+                $orgPdo->exec('SELECT olap.refresh_all()');
+            }
+        } catch (HttpException $exception) {
+            throw $exception;
+        } catch (\Throwable $exception) {
+            $this->logCheckFailure($slug, 'provision', $exception::class);
+            throw HttpException::unprocessable(
+                ['admin_url' => 'Provisioning failed: ' . $exception->getMessage()],
+                'Could not provision the organization database.',
+            );
+        }
+
+        $checks = $this->check($actor, $appConn, $readerConn, $slug);
+        if ($checks['app']['status'] !== self::APP_STATE_OK) {
+            throw HttpException::unprocessable(['admin_url' => $checks['app']['message']], $checks['app']['message']);
+        }
+        if ($checks['reader']['status'] !== self::READER_STATE_READY) {
+            throw HttpException::unprocessable(['admin_url' => $checks['reader']['message']], $checks['reader']['message']);
+        }
+
+        $encodedReader = OrganizationReaderFactory::encodeCiphertext(
+            $this->secrets()->encrypt($readerConn->toUrl()),
+        );
+        $initialStatus = $activateNow ? 'active' : 'suspended';
+
+        $organization = Database::transaction($this->core, function () use (
+            $actor,
+            $slug,
+            $name,
+            $shortName,
+            $appConn,
+            $readerConn,
+            $validatedBranding,
+            $features,
+            $encodedReader,
+            $initialStatus,
+            $seedStarter,
+        ): Organization {
+            $created = $this->registry->register(
+                $slug,
+                $name,
+                $shortName,
+                $appConn,
+                'public',
+                $validatedBranding,
+                $features,
+                $initialStatus,
+            );
+
+            $this->readerRepository->setEncryptedReader($created->id, $encodedReader);
+
+            $this->audit->core(
+                'organization.provisioned',
+                $actor->id,
+                $created->id,
+                'organization',
+                $created->id,
+                [
+                    'slug' => $created->slug,
+                    'name' => $created->name,
+                    'short_name' => $created->shortName,
+                    'status' => $created->status,
+                    'seeded' => $seedStarter,
+                    'features' => $features,
+                    'app_label' => $appConn->describe(),
+                    'reader_label' => $readerConn->describe(),
+                ],
+            );
+
+            return $created;
+        });
+
+        $adminAccount = null;
+        if ($this->accounts !== null && $adminEmail !== '') {
+            $tempPassword = 'Gfh!' . bin2hex(random_bytes(8)) . '9A';
+            $accountResult = $this->accounts->createStaffAccount(
+                $actor,
+                $organization,
+                $adminEmail,
+                $adminName,
+                'admin',
+                $tempPassword,
+            );
+            $adminAccount = [
+                'email' => $adminEmail,
+                'password' => $accountResult['created_user'] ? $tempPassword : null,
+                'created_user' => $accountResult['created_user'],
+            ];
+        }
+
+        return [
+            'organization' => $organization,
+            'admin_account' => $adminAccount,
+            'seeded' => $seedStarter,
+            'activated' => $activateNow,
+        ];
+    }
+
+    private static function openProvisioningConnection(ConnectionString $connection, string $slug): \PDO
+    {
+        if (!extension_loaded('pdo_pgsql')) {
+            throw new \RuntimeException('The pdo_pgsql PHP extension is not enabled.');
+        }
+
+        $dsn = $connection->dsn() . ';connect_timeout=5';
+        $safeSlug = preg_replace('/[^a-z0-9\-]/', '', strtolower($slug)) ?: 'org';
+
+        $pdo = new \PDO($dsn, $connection->user, $connection->password, [
+            \PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
+            \PDO::ATTR_DEFAULT_FETCH_MODE => \PDO::FETCH_ASSOC,
+            \PDO::ATTR_EMULATE_PREPARES => false,
+            \PDO::ATTR_TIMEOUT => 5,
+        ]);
+
+        $pdo->exec("SET TIME ZONE 'UTC'");
+        $pdo->exec('SET statement_timeout = 30000');
+        $pdo->exec('SET application_name = ' . $pdo->quote('gfh-sa-provision-' . $safeSlug));
+
+        return $pdo;
+    }
+
+    private function ensureOrgRoles(\PDO $pdo, string $appPassword, string $readerPassword, string $migratorPassword): void
+    {
+        $roles = [
+            'gfh_app' => $appPassword,
+            'gfh_reader' => $readerPassword,
+            'gfh_migrator' => $migratorPassword,
+        ];
+
+        foreach ($roles as $role => $password) {
+            $exists = (bool) $pdo->query('SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ' . $pdo->quote($role) . ')')->fetchColumn();
+            if ($exists) {
+                $pdo->exec('ALTER ROLE ' . $role . ' WITH LOGIN PASSWORD ' . $pdo->quote($password));
+            } else {
+                $pdo->exec('CREATE ROLE ' . $role . ' WITH LOGIN PASSWORD ' . $pdo->quote($password));
+            }
+        }
+    }
+
+    private function applyOlapSetup(\PDO $pdo, string $slug, string $name): void
+    {
+        $olapDir = rtrim($this->rootPath, '/\\') . '/database/org/olap';
+        if (!is_dir($olapDir)) {
+            return;
+        }
+
+        $files = scandir($olapDir) ?: [];
+        sort($files, SORT_STRING);
+        foreach ($files as $file) {
+            if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'sql') {
+                continue;
+            }
+            $sql = self::stripPsqlMeta((string) file_get_contents($olapDir . '/' . $file));
+            if ($sql !== '') {
+                $pdo->exec($sql);
+            }
+        }
+
+        $hasOrgInfo = (bool) $pdo->query("SELECT to_regclass('olap.org_info') IS NOT NULL")->fetchColumn();
+        if ($hasOrgInfo) {
+            $stmt = $pdo->prepare('UPDATE olap.org_info SET slug = :slug, name = :name');
+            $stmt->execute(['slug' => $slug, 'name' => $name]);
+        }
+
+        $pdo->exec(<<<'SQL'
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'olap' LOOP
+    EXECUTE format('ALTER TABLE olap.%I DISABLE ROW LEVEL SECURITY', r.tablename);
+  END LOOP;
+  IF to_regprocedure('olap.apply_grants()') IS NOT NULL THEN
+    PERFORM olap.apply_grants();
+  ELSE
+    GRANT USAGE ON SCHEMA olap TO gfh_reader;
+    GRANT SELECT ON ALL TABLES IN SCHEMA olap TO gfh_reader;
+  END IF;
+  BEGIN
+    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_cron') THEN
+      CREATE EXTENSION IF NOT EXISTS pg_cron;
+      IF NOT EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'olap-auto-refresh') THEN
+        PERFORM cron.schedule('olap-auto-refresh', '* * * * *', 'SELECT olap.refresh_all();');
+      END IF;
+    END IF;
+  EXCEPTION WHEN OTHERS THEN
+    NULL;
+  END;
+END $$;
+SQL);
+    }
+
+    private function applyOrgGrants(\PDO $pdo): void
+    {
+        $grantPath = rtrim($this->rootPath, '/\\') . '/database/roles/04_grant_org.sql';
+        if (!is_file($grantPath)) {
+            return;
+        }
+
+        $sql = self::stripPsqlMeta((string) file_get_contents($grantPath));
+        if ($sql !== '') {
+            $pdo->exec($sql);
+        }
+    }
+
+    private function seedStarterData(\PDO $pdo, string $shortName): void
+    {
+        $safeShort = $pdo->quote($shortName);
+        $pdo->exec(<<<SQL
+DO \$\$
+DECLARE
+  v_branch_id uuid;
+  v_cat_feat uuid;
+  v_cat_ess uuid;
+  v_brand_id uuid;
+  v_sup_id uuid;
+BEGIN
+  INSERT INTO branches (code, name, address, kind, is_pickup_point, is_delivery_origin, status)
+  VALUES ('MAIN', 'Main Store', 'Main Branch', 'store', true, true, 'active')
+  ON CONFLICT (code) DO UPDATE SET status = 'active';
+
+  SELECT id INTO v_branch_id FROM branches WHERE code = 'MAIN' LIMIT 1;
+
+  INSERT INTO terminals (branch_id, code, name, status)
+  VALUES (v_branch_id, 'T1', 'Counter 1', 'active')
+  ON CONFLICT (code) DO UPDATE SET status = 'active';
+
+  INSERT INTO order_progress_steps (key, label, sort_order, is_terminal, maps_to)
+  VALUES
+    ('placed',    'Order Placed', 10, false, 'open'),
+    ('confirmed', 'Confirmed',    20, false, 'in_progress'),
+    ('ready',     'Ready',        30, false, 'in_progress'),
+    ('completed', 'Completed',   100, true,  'complete'),
+    ('cancelled', 'Cancelled',   110, true,  'complete')
+  ON CONFLICT (key) DO NOTHING;
+
+  INSERT INTO customers (full_name, customer_type, tier, status)
+  VALUES ('Walk-in Customer', 'Retail', 'Standard', 'active')
+  ON CONFLICT DO NOTHING;
+
+  IF NOT EXISTS (SELECT 1 FROM product_variants WHERE status = 'active' LIMIT 1) THEN
+    INSERT INTO categories (name, slug, sort_order, status)
+    VALUES
+      ('Featured', 'featured', 10, 'active'),
+      ('Essentials', 'essentials', 20, 'active')
+    ON CONFLICT (slug) DO UPDATE SET status = 'active';
+
+    SELECT id INTO v_cat_feat FROM categories WHERE slug = 'featured' LIMIT 1;
+    SELECT id INTO v_cat_ess  FROM categories WHERE slug = 'essentials' LIMIT 1;
+
+    INSERT INTO brands (name, manufacturer, status)
+    VALUES ({$safeShort} || ' House', {$safeShort}, 'active')
+    ON CONFLICT DO NOTHING;
+    SELECT id INTO v_brand_id FROM brands LIMIT 1;
+
+    INSERT INTO suppliers (name, contact_name, payment_terms, lead_time_days, status)
+    VALUES ('Primary Supplier', 'Operations Desk', 'Net 30', 5, 'active')
+    ON CONFLICT DO NOTHING;
+    SELECT id INTO v_sup_id FROM suppliers LIMIT 1;
+
+    WITH starter (name, slug, cat_id, sku, vname, price, cost) AS (
+      VALUES
+        ('Starter Item A', 'starter-item-a', v_cat_feat, 'SKU-001', 'Standard', 499.00, 300.00),
+        ('Starter Item B', 'starter-item-b', v_cat_feat, 'SKU-002', 'Standard', 899.00, 540.00),
+        ('Starter Item C', 'starter-item-c', v_cat_ess,  'SKU-003', 'Regular',  249.00, 145.00),
+        ('Starter Item D', 'starter-item-d', v_cat_ess,  'SKU-004', 'Large',   1299.00, 790.00)
+    ),
+    ins_p AS (
+      INSERT INTO products (name, slug, description, brand_id, category_id, status, supplier_id)
+      SELECT name, slug, name || ' — Starter catalog item', v_brand_id, cat_id, 'active', v_sup_id
+      FROM starter
+      ON CONFLICT (slug) DO UPDATE SET status = 'active'
+      RETURNING id, slug
+    ),
+    ins_v AS (
+      INSERT INTO product_variants (product_id, sku, name, unit, retail_price, avg_cost, cost_updated_at, reorder_level, status)
+      SELECT p.id, s.sku, s.vname, 'pc', s.price, s.cost, now(), 10, 'active'
+      FROM starter s
+      JOIN ins_p p ON p.slug = s.slug
+      ON CONFLICT (sku) DO UPDATE SET status = 'active'
+      RETURNING id, avg_cost
+    )
+    INSERT INTO stock_movements (occurred_at, branch_id, variant_id, movement_type, quantity_delta, unit_cost, reason)
+    SELECT now(), v_branch_id, v.id, 'receipt', 100, v.avg_cost, 'Initial starter stock'
+    FROM ins_v v;
+  END IF;
+END \$\$;
+SQL);
+    }
+
+    private static function stripPsqlMeta(string $sql): string
+    {
+        $lines = preg_split('/\R/', $sql) ?: [];
+        $kept = [];
+        foreach ($lines as $line) {
+            if (preg_match('/^\s*\\/', $line) === 1) {
+                continue;
+            }
+            $kept[] = $line;
+        }
+
+        return trim(implode("
+", $kept));
     }
 }

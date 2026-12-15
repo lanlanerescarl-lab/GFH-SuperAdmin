@@ -69,7 +69,10 @@ $this->end();
 <?php if (!$hasAny): ?>
 <?= $this->partial('partials/empty-state', [
     'title' => 'No organizations registered yet',
-    'body' => 'Register an organization in the core registry using php bin/make-org.php to see it listed here.',
+    'body' => 'Register an organization to see it listed here.',
+    'actionsHtml' => $canEdit
+        ? '<a class="button" href="' . $this->e($listUrl . '/new') . '">New organization</a>'
+        : '',
 ]) ?>
 <?php elseif ($items === []): ?>
 <?= $this->partial('partials/empty-state', [

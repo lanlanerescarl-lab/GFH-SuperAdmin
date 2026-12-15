@@ -29,7 +29,9 @@ final class RequireGroupMiddleware
 
             $base = $request->basePath();
             $signIn = $base . '/superadmin/sign-in';
-            $candidate = $base . $request->path();
+            $query = $request->query();
+            $qs = $query !== [] ? '?' . http_build_query($query) : '';
+            $candidate = $base . $request->path() . $qs;
             $safeNext = SuperAdminRedirect::safeNext($candidate, $base . '/superadmin');
             $location = $safeNext !== null ? $signIn . '?next=' . rawurlencode($safeNext) : $signIn;
 

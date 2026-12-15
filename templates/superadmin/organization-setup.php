@@ -186,7 +186,10 @@ $this->end();
     </div>
     <p class="sa-muted">This organization is now active in the core registry. Open its detail page to review its registry metadata and reporting contract health.</p>
     <div class="sa-form-actions">
-        <a class="button sa-filter-btn" href="<?= $this->e($detailUrl) ?>">Open organization detail</a>
+        <a class="button sa-filter-btn" href="<?= $this->e($basePath . '/' . rawurlencode($slug) . '/shop') ?>">Open Shop</a>
+        <a class="button button--secondary sa-filter-btn" href="<?= $this->e($basePath . '/' . rawurlencode($slug) . '/pos') ?>">Open POS</a>
+        <a class="button button--secondary sa-filter-btn" href="<?= $this->e($basePath . '/' . rawurlencode($slug) . '/admin') ?>">Open Admin</a>
+        <a class="button button--ghost sa-filter-btn" href="<?= $this->e($detailUrl) ?>">Organization detail</a>
     </div>
 </section>
 <?php elseif ($status === 'suspended' && $migrationState === 'migrations_pending'): ?>

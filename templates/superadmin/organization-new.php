@@ -63,7 +63,13 @@ $fieldIds = [
     'branding.radius_control' => 'sa-org-branding-radius_control',
     'app_url' => 'sa-org-app-url',
     'reader_url' => 'sa-org-reader-url',
+    'admin_url' => 'sa-org-admin-url',
+    'admin_email' => 'sa-org-admin-email',
+    'admin_name' => 'sa-org-admin-name',
 ];
+$mode = ($input['mode'] ?? 'connect') === 'provision' ? 'provision' : 'connect';
+$seedStarter = !array_key_exists('seed_starter', $input) || (bool) $input['seed_starter'];
+$activateNow = !array_key_exists('activate_now', $input) || (bool) $input['activate_now'];
 
 $this->layout('layout');
 $this->start('title');
@@ -236,6 +242,78 @@ $this->end();
         </fieldset>
 
         <fieldset class="sa-form-fieldset">
+            <legend class="sa-form-fieldset__legend">Database setup mode</legend>
+            <p class="sa-form-fieldset__hint">Connect an already-migrated database, or paste one fresh Postgres/Supabase admin URL to auto-provision roles, schema, OLAP, starter Shop/POS/Admin data, and org admin login.</p>
+            <div class="sa-feature-list">
+                <label class="sa-feature-option" for="sa-org-mode-connect">
+                    <input type="radio" id="sa-org-mode-connect" name="mode" value="connect" <?= $mode === 'connect' ? 'checked' : '' ?>>
+                    <span>
+                        <span class="sa-feature-option__title">Connect existing database</span>
+                        <span class="sa-feature-option__desc">Provide existing gfh_app and gfh_reader URLs (read-only check).</span>
+                    </span>
+                </label>
+                <label class="sa-feature-option" for="sa-org-mode-provision">
+                    <input type="radio" id="sa-org-mode-provision" name="mode" value="provision" <?= $mode === 'provision' ? 'checked' : '' ?>>
+                    <span>
+                        <span class="sa-feature-option__title">Provision &amp; seed fresh database</span>
+                        <span class="sa-feature-option__desc">Paste one postgres admin URL once; Super Admin creates roles, migrates, seeds starter items, and activates Shop/POS/Admin.</span>
+                    </span>
+                </label>
+            </div>
+        </fieldset>
+
+        <fieldset class="sa-form-fieldset" id="sa-org-provision-fieldset" <?= $mode === 'provision' ? '' : 'hidden' ?>>
+            <legend class="sa-form-fieldset__legend">Fresh database provisioning</legend>
+            <p class="sa-form-fieldset__hint">The admin URL is used once in memory to create roles, run migrations, and grant permissions. It is never stored.</p>
+            <div class="sa-form-grid">
+                <div class="field sa-form-grid__full">
+                    <label class="field__label" for="sa-org-admin-url">Admin database URL (<code class="sa-mono">postgres</code>) <span class="field__required" aria-hidden="true">*</span></label>
+                    <input
+                        type="password"
+                        id="sa-org-admin-url"
+                        name="admin_url"
+                        value=""
+                        autocomplete="off"
+                        <?= isset($errors['admin_url']) ? 'aria-invalid="true" aria-describedby="sa-org-admin-url-error"' : '' ?>
+                    >
+                    <p class="field__hint">Port 5432 PostgreSQL/Supabase URL (e.g. <code class="sa-mono">postgresql://postgres:password@host:5432/postgres?sslmode=require</code>).</p>
+<?php if (isset($errors['admin_url'])): ?>
+                    <p class="field-error" id="sa-org-admin-url-error" role="alert"><?= $this->e($errors['admin_url']) ?></p>
+<?php endif; ?>
+                </div>
+                <div class="field">
+                    <label class="field__label" for="sa-org-admin-email">Initial org admin email</label>
+                    <input type="email" id="sa-org-admin-email" name="admin_email" value="<?= $this->e((string) ($input['admin_email'] ?? '')) ?>" placeholder="Defaults to your email" autocomplete="off">
+<?php if (isset($errors['admin_email'])): ?>
+                    <p class="field-error" role="alert"><?= $this->e($errors['admin_email']) ?></p>
+<?php endif; ?>
+                </div>
+                <div class="field">
+                    <label class="field__label" for="sa-org-admin-name">Initial org admin name</label>
+                    <input type="text" id="sa-org-admin-name" name="admin_name" value="<?= $this->e((string) ($input['admin_name'] ?? '')) ?>" placeholder="Defaults to Short Name Admin" autocomplete="off">
+                </div>
+                <div class="field sa-form-grid__full">
+                    <label class="sa-feature-option" for="sa-org-seed-starter">
+                        <input type="checkbox" id="sa-org-seed-starter" name="seed_starter" value="1" <?= $seedStarter ? 'checked' : '' ?>>
+                        <span>
+                            <span class="sa-feature-option__title">Seed starter Shop &amp; POS catalog</span>
+                            <span class="sa-feature-option__desc">Creates Main Store branch, Counter 1 terminal, order steps, 4 starter items with 100 stock each, and Walk-in Customer.</span>
+                        </span>
+                    </label>
+                </div>
+                <div class="field sa-form-grid__full">
+                    <label class="sa-feature-option" for="sa-org-activate-now">
+                        <input type="checkbox" id="sa-org-activate-now" name="activate_now" value="1" <?= $activateNow ? 'checked' : '' ?>>
+                        <span>
+                            <span class="sa-feature-option__title">Activate organization immediately</span>
+                            <span class="sa-feature-option__desc">Makes /{slug}/shop, /{slug}/pos, and /{slug}/admin live as soon as provisioning finishes.</span>
+                        </span>
+                    </label>
+                </div>
+            </div>
+        </fieldset>
+
+        <fieldset class="sa-form-fieldset" id="sa-org-connect-fieldset" <?= $mode === 'connect' ? '' : 'hidden' ?>>
             <legend class="sa-form-fieldset__legend">Connections</legend>
             <p class="sa-form-fieldset__hint">Both URLs must use PostgreSQL port 5432 and are stored encrypted with APP_KEY. They are tested read-only before saving and never echoed back.</p>
 
@@ -251,7 +329,6 @@ $this->end();
                         id="sa-org-app-url"
                         name="app_url"
                         value=""
-                        required
                         autocomplete="off"
                         aria-describedby="<?= isset($errors['app_url']) ? 'sa-org-app-url-error sa-org-app-url-help' : 'sa-org-app-url-help' ?>"
                         <?= isset($errors['app_url']) ? 'aria-invalid="true"' : '' ?>
@@ -269,7 +346,6 @@ $this->end();
                         id="sa-org-reader-url"
                         name="reader_url"
                         value=""
-                        required
                         autocomplete="off"
                         aria-describedby="<?= isset($errors['reader_url']) ? 'sa-org-reader-url-error sa-org-reader-url-help' : 'sa-org-reader-url-help' ?>"
                         <?= isset($errors['reader_url']) ? 'aria-invalid="true"' : '' ?>
@@ -283,8 +359,24 @@ $this->end();
         </fieldset>
 
         <div class="sa-form-actions">
-            <button class="button sa-filter-btn" type="submit">Check connections and register</button>
+            <button class="button sa-filter-btn" id="sa-org-submit-btn" type="submit"><?= $mode === 'provision' ? 'Provision, seed, and register' : 'Check connections and register' ?></button>
             <a class="button button--ghost sa-filter-btn" href="<?= $this->e($listUrl) ?>">Cancel</a>
         </div>
     </form>
 </section>
+<script>
+(function () {
+    var connectFs = document.getElementById('sa-org-connect-fieldset');
+    var provisionFs = document.getElementById('sa-org-provision-fieldset');
+    var submitBtn = document.getElementById('sa-org-submit-btn');
+    var radios = document.querySelectorAll('input[name="mode"]');
+    function sync() {
+        var mode = 'connect';
+        radios.forEach(function (r) { if (r.checked) mode = r.value; });
+        if (connectFs) connectFs.hidden = (mode === 'provision');
+        if (provisionFs) provisionFs.hidden = (mode !== 'provision');
+        if (submitBtn) submitBtn.textContent = mode === 'provision' ? 'Provision, seed, and register' : 'Check connections and register';
+    }
+    radios.forEach(function (r) { r.addEventListener('change', sync); });
+})();
+</script>

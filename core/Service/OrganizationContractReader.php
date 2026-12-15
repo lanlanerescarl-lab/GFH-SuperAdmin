@@ -318,6 +318,29 @@ final class OrganizationContractReader
         ]);
     }
 
+    public function invalidate(string $slug): void
+    {
+        $prefix = $slug . ':';
+        foreach (array_keys($this->results) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->results[$key]);
+            }
+        }
+        self::clearSlug($slug);
+    }
+
+    public static function clearSlug(string $slug): void
+    {
+        $dir = sys_get_temp_dir() . '/gfh-contract-cache';
+        if (!is_dir($dir)) {
+            return;
+        }
+        $safeSlug = preg_replace('/[^a-z0-9_-]/i', '_', $slug) ?: 'org';
+        foreach (glob($dir . '/' . $safeSlug . '--*.cache') ?: [] as $file) {
+            @unlink($file);
+        }
+    }
+
     public static function clearCache(): void
     {
         $dir = sys_get_temp_dir() . '/gfh-contract-cache';
@@ -329,12 +352,20 @@ final class OrganizationContractReader
         }
     }
 
+    private static function cacheFile(string $key): string
+    {
+        $slug = explode(':', $key, 2)[0];
+        $safeSlug = preg_replace('/[^a-z0-9_-]/i', '_', $slug) ?: 'org';
+
+        return sys_get_temp_dir() . '/gfh-contract-cache/' . $safeSlug . '--' . md5($key) . '.cache';
+    }
+
     private static function readDiskCache(string $key): ?OrganizationContractResult
     {
         if (PHP_SAPI === 'cli') {
             return null;
         }
-        $file = sys_get_temp_dir() . '/gfh-contract-cache/' . md5($key) . '.cache';
+        $file = self::cacheFile($key);
         if (!is_file($file) || (time() - (int) @filemtime($file)) >= self::CACHE_TTL_SECONDS) {
             return null;
         }
@@ -355,6 +386,6 @@ final class OrganizationContractReader
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
-        @file_put_contents($dir . '/' . md5($key) . '.cache', serialize($result), LOCK_EX);
+        @file_put_contents(self::cacheFile($key), serialize($result), LOCK_EX);
     }
 }
