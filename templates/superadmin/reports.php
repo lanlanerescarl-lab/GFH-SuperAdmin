@@ -112,46 +112,55 @@ $this->end();
 <?php endif; ?>
             </div>
 
-            <div class="field sa-filter-field">
-                <label for="report-date">Day (YYYY-MM-DD)</label>
+            <div class="field sa-filter-field" data-period-for="day"<?= $selectedType !== 'day' ? ' hidden' : '' ?>><label for="report-date">Day (YYYY-MM-DD)</label>
                 <input id="report-date" type="date" name="date" value="<?= $this->e((string) ($inputs['date'] ?? '')) ?>"<?= isset($errors['date']) ? ' aria-invalid="true" aria-describedby="err-date"' : '' ?>>
 <?php if (isset($errors['date'])): ?>
                 <p class="field-error" id="err-date"><?= $this->e($errors['date']) ?></p>
 <?php endif; ?>
             </div>
 
-            <div class="field sa-filter-field">
-                <label for="report-month">Month (YYYY-MM)</label>
+            <div class="field sa-filter-field" data-period-for="month"<?= $selectedType !== 'month' ? ' hidden' : '' ?>><label for="report-month">Month (YYYY-MM)</label>
                 <input id="report-month" type="month" name="month" value="<?= $this->e((string) ($inputs['month'] ?? '')) ?>"<?= isset($errors['month']) ? ' aria-invalid="true" aria-describedby="err-month"' : '' ?>>
 <?php if (isset($errors['month'])): ?>
                 <p class="field-error" id="err-month"><?= $this->e($errors['month']) ?></p>
 <?php endif; ?>
             </div>
 
-            <div class="field sa-filter-field">
-                <label for="report-year">Year (YYYY)</label>
+            <div class="field sa-filter-field" data-period-for="year"<?= $selectedType !== 'year' ? ' hidden' : '' ?>><label for="report-year">Year (YYYY)</label>
                 <input id="report-year" type="text" inputmode="numeric" maxlength="4" name="year" placeholder="2026" value="<?= $this->e((string) ($inputs['year'] ?? '')) ?>"<?= isset($errors['year']) ? ' aria-invalid="true" aria-describedby="err-year"' : '' ?>>
 <?php if (isset($errors['year'])): ?>
                 <p class="field-error" id="err-year"><?= $this->e($errors['year']) ?></p>
 <?php endif; ?>
             </div>
 
-            <div class="field sa-filter-field">
-                <label for="report-from">Range start</label>
+            <div class="field sa-filter-field" data-period-for="range"<?= in_array($selectedType, ['day', 'month', 'year'], true) ? ' hidden' : '' ?>><label for="report-from">Range start</label>
                 <input id="report-from" type="date" name="from" value="<?= $this->e((string) ($inputs['from'] ?? '')) ?>"<?= isset($errors['from']) ? ' aria-invalid="true" aria-describedby="err-from"' : '' ?>>
 <?php if (isset($errors['from'])): ?>
                 <p class="field-error" id="err-from"><?= $this->e($errors['from']) ?></p>
 <?php endif; ?>
             </div>
 
-            <div class="field sa-filter-field">
-                <label for="report-to">Range end</label>
+            <div class="field sa-filter-field" data-period-for="range"<?= in_array($selectedType, ['day', 'month', 'year'], true) ? ' hidden' : '' ?>><label for="report-to">Range end</label>
                 <input id="report-to" type="date" name="to" value="<?= $this->e((string) ($inputs['to'] ?? '')) ?>"<?= isset($errors['to']) ? ' aria-invalid="true" aria-describedby="err-to"' : '' ?>>
 <?php if (isset($errors['to'])): ?>
                 <p class="field-error" id="err-to"><?= $this->e($errors['to']) ?></p>
 <?php endif; ?>
             </div>
-        </div>
+                </div>
+        <script>
+        (function () {
+            var sel = document.getElementById('report-type');
+            if (!sel) return;
+            function sync() {
+                var t = sel.value;
+                var target = (t === 'day' || t === 'month' || t === 'year') ? t : 'range';
+                document.querySelectorAll('[data-period-for]').forEach(function (el) {
+                    el.hidden = el.getAttribute('data-period-for') !== target;
+                });
+            }
+            sel.addEventListener('change', sync);
+        })();
+        </script>
 
 <?php if ($availableOrgs !== []): ?>
         <fieldset class="sa-chip-fieldset">

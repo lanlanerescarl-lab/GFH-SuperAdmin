@@ -294,6 +294,6 @@ endif;
     <div class="card sa-notice-card">
         <p class="sa-kicker">Organization controls</p>
         <h2 class="sa-section__title" id="sa-org-controls-heading">Status, features, branding, settings and platform reference</h2>
-        <p class="sa-notice-card__text">Organization lifecycle controls, feature toggles, validated branding, organization settings and the platform reference card are scheduled for Batch SA.4.</p>
+        <p class="sa-notice-card__text">Organization lifecycle controls, feature toggles, branding, and per-organization settings are managed from each organization record and will be configurable here in a future release.</p>
     </div>
 </section>

@@ -215,7 +215,7 @@ html { scrollbar-gutter: stable; }
 .sa-mono {
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .sa-kpi-grid {
@@ -1137,6 +1137,7 @@ html { scrollbar-gutter: stable; }
 
 .sa-table-hint {
   margin: var(--space-3) 0 0;
+  padding: 0 var(--space-4) var(--space-3);
   font-size: var(--text-xs);
   color: var(--color-muted);
 }
